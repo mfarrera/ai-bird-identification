@@ -44,32 +44,32 @@ El mòdul utilitza un patró concurrent productor-consumidor per desacoblar el c
      Visualització          Base de Dades
        Frontend             (MinIO / PostgreSQL)
        
+```
 
 ## 2. Estructura del Mòdul
 
-```
+```text
 edge/
 ├── config/
-│   ├── entorn.env               # Fitxer de configuració actiu (no versionat)
-│   └── entorn.env.example       # Plantilla de configuració base
-├── dades/                       # Emmagatzematge temporal local (retalls i dades de treball)
-├── docs/                        # Documentació tècnica i diagrames del mòdul
+│   ├── entorn.env                # Fitxer de configuració actiu (no versionat)
+│   └── entorn.env.example        # Plantilla de configuració base
+├── dades/                        # Emmagatzematge temporal local (retalls i dades de treball)
+├── docs/                         # Documentació tècnica i diagrames del mòdul
 ├── models/
-│   ├── bestgen.pt               # Pesos originals de PyTorch
-│   └── bestgen.engine           # Motor compilat de TensorRT (FP16)
-├── scripts/                     # Scripts auxiliars de desplegament i manteniment
-├── docker-compose.yml           # Orquestració del servei i perifèrics (NVIDIA runtime)
-├── Dockerfile                   # Imatge basada en dustynv/l4t-pytorch
-├── edge_jetson.py               # Codi font principal de l'agent Edge
-├── README.md                    # Documentació tècnica del mòdul
-
+│   ├── bestgen.pt                # Pesos originals de PyTorch
+│   └── bestgen.engine            # Motor compilat de TensorRT (FP16)
+├── scripts/                      # Scripts auxiliars de desplegament i manteniment
+├── docker-compose.yml            # Orquestració del servei i perifèrics (NVIDIA runtime)
+├── Dockerfile                    # Imatge basada en dustynv/l4t-pytorch
+├── edge_jetson.py                # Codi font principal de l'agent Edge
+└── README.md                     # Documentació tècnica del mòdul
 ```
 
 ## 3. Configuració (`config/entorn.env`)
 
 Tots els paràmetres operatius es desacoblen del codi mitjançant variables d'entorn:
 
-```
+```ini
 # --- Xarxa i Serveis Cloud ---
 DOCKER_HOST=192.168.1.144
 BACKEND_URL=http://192.168.1.144:8000
@@ -102,89 +102,79 @@ CLEANUP_INTERVAL=300
 SEND_QUEUE_MAXSIZE=200
 BATCH_INTERVAL=0.5
 BATCH_MAX_SIZE=20
-
 ```
 
 ## 4. Desplegament i Execució
 
 ### 4.1. Requisits Prèvis al Host (Jetson)
 
-* **NVIDIA JetPack:** 6.x (L4T r36.x o superior).
-* **Docker & Runtime:** `nvidia-container-toolkit` configurat amb el runtime predeterminat per a Docker.
+- **NVIDIA JetPack:** 6.x (L4T r36.x o superior).
+- **Docker & Runtime:** `nvidia-container-toolkit` configurat amb el runtime predeterminat per a Docker.
 
-```
+```bash
 # Configuració del runtime NVIDIA al dimoni de Docker
 sudo nvidia-ctk runtime configure --runtime=docker
 sudo systemctl restart docker
-
 ```
 
 ### 4.2. Posada en Marxa
 
 1. Creació del fitxer de configuració local:
 
-   ```
+   ```bash
    cp config/entorn.env.example config/entorn.env
    nano config/entorn.env
-   
    ```
 
 2. Construcció i arrencada del contenidor:
 
-   ```
+   ```bash
    docker compose build
    docker compose up -d
-   
    ```
 
 3. Comprovació dels logs:
 
-   ```
+   ```bash
    docker compose logs -f edge
-   
    ```
 
 ## 5. Decisions Tècniques de Disseny
 
-* **Memòria de Zero-Còpia (Zero-Copy):** El pipeline d'ingesta utilitza `nvarguscamerasrc` per connectar l'ISP de la placa directament amb la memòria NVMM (`video/x-raw(memory:NVMM)`). La conversió de color a BGR la realitza el maquinari dedicat `nvvidconv`, minimitzant l'ús de la CPU.
+- **Memòria de Zero-Còpia (Zero-Copy):** El pipeline d'ingesta utilitza `nvarguscamerasrc` per connectar l'ISP de la placa directament amb la memòria NVMM (`video/x-raw(memory:NVMM)`). La conversió de color a BGR la realitza el maquinari dedicat `nvvidconv`, minimitzant l'ús de la CPU.
 
-* **Codificació i Control de GOP per a HLS:** El pipeline RTSP utilitza `x264enc` amb `key-int-max=30`. Això força la creació d'un *I-frame* (fotograma clau) cada 30 fotogrames (exactament 1 segon a 30 FPS), evitant desbordaments de memòria i talls en la conversió a segments HLS que realitza MediaMTX.
+- **Codificació i Control de GOP per a HLS:** El pipeline RTSP utilitza `x264enc` amb `key-int-max=30`. Això força la creació d'un *I-frame* (fotograma clau) cada 30 fotogrames (exactament 1 segon a 30 FPS), evitant desbordaments de memòria i talls en la conversió a segments HLS que realitza MediaMTX.
 
-* **Estratègia Asimètrica de Qualitat:**
+- **Estratègia Asimètrica de Qualitat:**
+  - **Streaming continu:** Optimitzat a baix bitrate (500 kbps) i baixa latència (`zerolatency`), prioritari per a la supervisió en directe.
+  - **Evidències locals (*crops*):** Retallats en resolució nativa i emmagatzemats en format JPEG al 90% per conservar els patrons de plomatge requerits per a la validació posterior.
 
-  * **Streaming continu:** Optimitzat a baix bitrate (500 kbps) i baixa latència (`zerolatency`), prioritari per a la supervisió en directe.
-
-  * **Evidències locals (*crops*):** Retallats en resolució nativa i emmagatzemats en format JPEG al 90% per conservar els patrons de plomatge requerits per a la validació posterior.
-
-* **Aïllament de Fallades:** L'enviament HTTP es realitza des d'un fil independent (`SenderWorker`) que agrupa les deteccions en lots (`send_batch`). Si la xarxa s'interromp temporalment, la cua bloquejant absorbeix les mostres sense frenar el bucle d'inferència de la càmera.
+- **Aïllament de Fallades:** L'enviament HTTP es realitza des d'un fil independent (`SenderWorker`) que agrupa les deteccions en lots (`send_batch`). Si la xarxa s'interromp temporalment, la cua bloquejant absorbeix les mostres sense frenar el bucle d'inferència de la càmera.
 
 ## 6. Verificació i Diagnòstic
 
-* **Comprovació de connectivitat amb el servidor RTSP:**
+- **Comprovació de connectivitat amb el servidor RTSP:**
 
-  ```
+  ```bash
   nc -zv 192.168.1.144 8554
-  
   ```
 
-* **Visualització del flux en directe (RTSP):**
+- **Visualització del flux en directe (RTSP):**
 
-  ```
+  ```bash
   vlc rtsp://192.168.1.144:8554/cam1
-  
   ```
 
-* **Visualització del flux HLS (navegador web):**
+- **Visualització del flux HLS (navegador web):**
 
-  ```
+  ```text
   http://192.168.1.144:8888/cam1/
   ```
 
-* **Inspecció dels crops pujats al magatzem d'objectes (MinIO Console):**
+- **Inspecció dels crops pujats al magatzem d'objectes (MinIO Console):**
 
-  ```
+  ```text
   1. Accedir a: http://192.168.1.144:9001
   2. Iniciar sessió amb: minioadmin / minioadmin123
   3. Navegar al "Object Browser", anar al bucket detections per visualitzar les imatges guardades.
-  
   ```
