@@ -19,5 +19,7 @@ services:
       - ./models/bestgen.pt:/app/bestgen.pt:ro
       - ./models/bestgen.engine:/app/bestgen.engine:ro    
       - ./dades/retalls:/tmp/detection_crops         # crops persistents
+      - ./dades/clips:/tmp/detection_clips           # Clips persistents
+
     env_file:
       - ./config/entorn.env

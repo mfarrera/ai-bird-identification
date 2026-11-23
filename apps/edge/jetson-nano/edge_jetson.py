@@ -41,8 +41,8 @@ FPS = int(os.getenv("FPS", "30"))
 
 # Emmagatzematge temporal dels retalls al dispositiu Edge
 CROP_DIR = os.getenv("CROP_DIR", "/tmp/detection_crops")
-CROP_WIDTH = None       # None = manté la resolució original del retall
-CROP_HEIGHT = None      # None = manté la resolució original del retall
+CROP_WIDTH = None       #None = manté la resolució original del retall
+CROP_HEIGHT = None      #None = manté la resolució original del retall
 MAX_CROPS_AGE_HOURS = int(os.getenv("MAX_CROPS_AGE_HOURS", "1"))
 CLEANUP_INTERVAL = int(os.getenv("CLEANUP_INTERVAL", "300"))  # Cada 5 minuts
 
@@ -60,6 +60,31 @@ BATCH_INTERVAL = float(os.getenv("BATCH_INTERVAL", "0.5"))
 BATCH_MAX_SIZE = int(os.getenv("BATCH_MAX_SIZE", "20"))
 
 os.makedirs(CROP_DIR, exist_ok=True)
+
+
+# --------------------
+# CLIPS DE VÍDEO (5 s)
+# ---------------------
+
+# Endpoint de vídeo del Cloud
+VIDEO_ENDPOINT = f"{BACKEND_URL}/api/detections_video"
+
+# Directori temporal dels clips al dispositiu Edge
+CLIP_DIR = os.getenv("CLIP_DIR", "/tmp/detection_clips")
+CLIP_PRE_SEC = float(os.getenv("CLIP_PRE_SEC", "2.0"))    # Segons abans de la detecció
+CLIP_POST_SEC = float(os.getenv("CLIP_POST_SEC", "3.0"))  # Segons després de la detecció
+CLIP_FPS = int(os.getenv("CLIP_FPS", "15"))               # FPS del clip
+CLIP_RESIZE_W = int(os.getenv("CLIP_RESIZE_W", "640"))    # Amplada del buffer
+CLIP_RESIZE_H = int(os.getenv("CLIP_RESIZE_H", "480"))    # Alçada del buffer
+MAX_CLIPS_AGE_HOURS = int(os.getenv("MAX_CLIPS_AGE_HOURS", "2"))
+
+# Confiança mínima per seguir l'animal dins del clip (inferior a MIN_CONFIDENCE)
+CLIP_TRACK_MIN_CONF = float(os.getenv("CLIP_TRACK_MIN_CONF", "0.3"))
+
+# Mida del buffer circular: només el pre-buffer (+ petit marge)
+FRAME_BUFFER_SIZE = int(CLIP_PRE_SEC * FPS) + 10
+
+os.makedirs(CLIP_DIR, exist_ok=True)
 
 
 # -----------------------------
@@ -95,6 +120,14 @@ signal.signal(signal.SIGTERM, signal_handler)
 
 http_session = requests.Session()
 http_session.headers.update({
+    "X-Camera-Id": str(CAMERA_ID),
+    "X-Publish-Token": PUBLISH_TOKEN,
+    "Connection": "keep-alive"
+})
+
+# Sessió HTTP dedicada per als clips de vídeo (evita competir amb la d'imatges)
+video_http_session = requests.Session()
+video_http_session.headers.update({
     "X-Camera-Id": str(CAMERA_ID),
     "X-Publish-Token": PUBLISH_TOKEN,
     "Connection": "keep-alive"
@@ -206,12 +239,205 @@ def send_batch(batch):
     return success_count
 
 
-# --------------------------------------
-# FIL DE NETEJA DE FITXERS TEMPORALS
+# -----------------------------------
+# FUNCIÓ: ASSOCIACIÓ DEL BBOX OBJECTIU
+# -----------------------------------
+
+def _match_target_box(dets, target, species):
+    """
+    Selecciona la detecció d'aquest frame que millor continua el bbox
+    objectiu: primer per IoU (solapament) i, si no n'hi ha, pel centre
+    més proper dins d'un radi màxim. Així el requadre segueix l'animal.
+    """
+    tx1, ty1, tx2, ty2 = target
+    best, best_iou = None, 0.0
+
+    for (x1, y1, x2, y2, sp, cf) in dets:
+        if sp != species:
+            continue
+        ix1, iy1 = max(tx1, x1), max(ty1, y1)
+        ix2, iy2 = min(tx2, x2), min(ty2, y2)
+        inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+        union = (tx2 - tx1) * (ty2 - ty1) + (x2 - x1) * (y2 - y1) - inter
+        iou = inter / union if union > 0 else 0.0
+        if iou > best_iou:
+            best_iou, best = iou, [x1, y1, x2, y2]
+
+    if best is not None:
+        return best
+
+    # Sense solapament: centre més proper dins d'un radi màxim
+    tcx, tcy = (tx1 + tx2) / 2, (ty1 + ty2) / 2
+    best_d = 0.2 * CLIP_RESIZE_W
+    for (x1, y1, x2, y2, sp, cf) in dets:
+        if sp != species:
+            continue
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        d = ((cx - tcx) ** 2 + (cy - tcy) ** 2) ** 0.5
+        if d < best_d:
+            best_d, best = d, [x1, y1, x2, y2]
+
+    return best
+
+
+# -----------------------------------
+# FUNCIÓ: EXTRACCIÓ DEL CLIP DE VÍDEO
+# ------------------------------------
+
+def extract_video_clip(entries, initial_bbox, species):
+    """
+    Genera un clip MP4 a partir del buffer (pre + post).
+    - Mostreja per temps real perquè la durada sigui PRE+POST segons,
+      independentment dels FPS reals de captura.
+    - El bbox segueix  l'animal frame a frame associant les deteccions
+      d'aquell frame (sobre còpies per no alterar el buffer compartit).
+    Retorna (clip_path, clip_filename) o (None, None) si falla.
+    """
+    try:
+        if len(entries) < 5:
+            return None, None
+
+        # Mostreig temporal: CLIP_FPS frames per segon reals
+        selected = []
+        next_t = entries[0][0]
+        for (t, f, dets) in entries:
+            if t >= next_t:
+                selected.append((f, dets))
+                next_t += 1.0 / CLIP_FPS
+
+        if len(selected) < 5:
+            return None, None
+
+        timestamp_file = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        clip_filename = f"bird_clip_{timestamp_file}.mp4"
+        clip_path = os.path.join(CLIP_DIR, clip_filename)
+
+        h, w = selected[0][0].shape[:2]
+        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        writer = cv2.VideoWriter(clip_path, fourcc, CLIP_FPS, (w, h))
+
+        if not writer.isOpened():
+            logger.error("No s'ha pogut obrir el VideoWriter per al clip.")
+            return None, None
+
+        target = list(initial_bbox)
+        for f, dets in selected:
+            f = f.copy()  # Còpia per no alterar el buffer compartit
+            m = _match_target_box(dets, target, species)
+            if m is not None:
+                target = m  # El requadre segueix l'animal
+            x1, y1, x2, y2 = target
+            cv2.rectangle(f, (x1, y1), (x2, y2), (0, 255, 0), 2)
+            cv2.putText(f, species, (x1, max(20, y1 - 10)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+            writer.write(f)
+
+        writer.release()
+        logger.info("Clip generat: %s (%d frames, %s)", clip_filename, len(selected), species)
+        return clip_path, clip_filename
+
+    except Exception as e:
+        logger.error(f"Error en l'extracció del clip: {e}")
+        return None, None
+
+
+#----------------------------------------
+# FUNCIÓ: PREPARACIÓ DEL PAYLOAD DE VÍDEO
 #----------------------------------------
 
+def prepare_video_payload(clip_path, clip_filename, timestamp, confidence):
+    """Prepara les dades del clip per al fil d'enviament de vídeo."""
+    return {
+        "clip_path": clip_path,
+        "clip_filename": clip_filename,
+        "detected_at": timestamp,
+        "confidence": confidence
+    }
+
+
+# ---------------------------------------------
+# FUNCIÓ: ENVIAMENT DEL CLIP DE VÍDEO AL BACKEND
+# --------------------------------------------
+
+def send_video_clip(item):
+    """
+    Envia un clip de vídeo al endpoint /api/detections_video.
+    Envia la confidence perquè el Cloud pugui saltar-se la fase 1
+    (YOLO ja s'ha executat a l'Edge).
+    """
+    clip_path = item["clip_path"]
+    clip_filename = item["clip_filename"]
+    detected_at = item["detected_at"]
+    confidence = item["confidence"]
+
+    if not os.path.exists(clip_path):
+        logger.warning(f"Clip local no disponible: {clip_path}")
+        return False
+
+    try:
+        with open(clip_path, 'rb') as vid_file:
+            response = video_http_session.post(
+                VIDEO_ENDPOINT,
+                data={
+                    "detected_at": detected_at,
+                    "duration": int(CLIP_PRE_SEC + CLIP_POST_SEC),
+                    "confidence": confidence
+                },
+                files={"file": (clip_filename, vid_file, "video/mp4")},
+                timeout=30
+            )
+
+        if response.status_code == 200:
+            logger.info("Clip enviat correctament: %s", clip_filename)
+            return True
+
+        logger.warning(
+            "Error del backend (vídeo) HTTP %d: %s",
+            response.status_code,
+            response.text[:100]
+        )
+    except requests.exceptions.RequestException as e:
+        logger.error(f"Error de xarxa durant l'enviament del clip: {e}")
+
+    return False
+
+
+#---------------------------------
+# FIL D'ENVIAMENT DE CLIPS DE VÍDEO
+#---------------------------------
+
+def video_sender_worker(video_queue):
+    """
+    Consumeix la cua de clips i els envia al backend.
+    S'executa en un fil independent per no bloquejar la inferència.
+    """
+    logger.info("Fil d'enviament de clips iniciat.")
+
+    while not stop_event.is_set():
+        try:
+            item = video_queue.get(timeout=0.2)
+            send_video_clip(item)
+        except queue.Empty:
+            continue
+
+    # Buidar la cua pendent durant l'aturada
+    while not video_queue.empty():
+        try:
+            item = video_queue.get_nowait()
+            send_video_clip(item)
+        except queue.Empty:
+            break
+
+    logger.info("Fil d'enviament de clips finalitzat.")
+
+
+
+# -----------------------------------
+# FIL DE NETEJA DE FITXERS (IMATGES) TEMPORALS
+#-----------------------------------
+
 def cleanup_worker():
-    """Elimina periòdicament els crops que superen l'edat màxima."""
+    """Elimina periòdicament els crops que superen la data màxima."""
     logger.info("Fil de neteja de crops iniciat.")
 
     while not stop_event.is_set():
@@ -248,6 +474,39 @@ def cleanup_worker():
     logger.info("Fil de neteja de crops finalitzat.")
 
 
+
+# ------------------------------------------
+# FIL DE NETEJA DE FITXERS (CLIPS) TEMPORALS
+#----------------------------------------...
+
+def cleanup_clips_worker():
+    """Elimina periòdicament els clips que superen la data màxima."""
+    logger.info("Fil de neteja de clips iniciat.")
+
+    while not stop_event.is_set():
+        try:
+            now = time.time()
+            max_age = MAX_CLIPS_AGE_HOURS * 3600
+            deleted = 0
+
+            for filename in os.listdir(CLIP_DIR):
+                filepath = os.path.join(CLIP_DIR, filename)
+                if os.path.isfile(filepath):
+                    if now - os.path.getmtime(filepath) > max_age:
+                        os.remove(filepath)
+                        deleted += 1
+
+            if deleted > 0:
+                logger.info("Neteja de clips: %d fitxers eliminats.", deleted)
+
+        except Exception as e:
+            logger.error(f"Error durant la neteja de clips: {e}")
+
+        stop_event.wait(CLEANUP_INTERVAL)
+
+    logger.info("Fil de neteja de clips finalitzat.")
+    
+    
 #---------------------------------
 # FIL D'ENVIAMENT DE DETECCIONS
 #---------------------------------
@@ -363,6 +622,7 @@ else:
 # ------------------------------------
 # LLANÇAMENT DELS FILS SECUNDARIS
 # ------------------------------------
+# Cua i fils dedicats a les imatges
 send_queue = queue.Queue(maxsize=SEND_QUEUE_MAXSIZE)
 
 sender_thread = threading.Thread(
@@ -381,6 +641,25 @@ cleanup_thread = threading.Thread(
 sender_thread.start()
 cleanup_thread.start()
 
+# Cua i fils dedicats als clips de vídeo
+video_queue = queue.Queue(maxsize=SEND_QUEUE_MAXSIZE)
+
+video_sender_thread = threading.Thread(
+    target=video_sender_worker,
+    args=(video_queue,),
+    name="VideoSender",
+    daemon=True
+)
+
+clip_cleanup_thread = threading.Thread(
+    target=cleanup_clips_worker,
+    name="ClipCleanup",
+    daemon=True
+)
+
+video_sender_thread.start()
+clip_cleanup_thread.start()
+
 
 # ------------------------------------
 # BUCLE PRINCIPAL DE CAPTURA I INFERÈNCIA
@@ -392,6 +671,11 @@ detections_processed = 0
 detections_skipped = 0
 inference_times = deque(maxlen=100)
 last_detection_time = {}
+
+# Buffer circular de frames reduïts per als clips (pre + post)
+frame_buffer = deque(maxlen=FRAME_BUFFER_SIZE)
+pending_clips = []
+clips_generated = 0
 
 crop_info = "original" if CROP_WIDTH is None else f"{CROP_WIDTH}x{CROP_HEIGHT}"
 
@@ -410,6 +694,9 @@ logger.info("Cua màxima       : %d deteccions", SEND_QUEUE_MAXSIZE)
 logger.info("Mida del lot     : %d deteccions", BATCH_MAX_SIZE)
 logger.info("Streaming RTSP   : %s", "ACTIU" if out is not None else "DESACTIVAT")
 logger.info("=" * 60)
+logger.info("Clips de vídeo   : %ds (%.1fs pre + %.1fs post) a %dx%d",
+            int(CLIP_PRE_SEC + CLIP_POST_SEC), CLIP_PRE_SEC, CLIP_POST_SEC,
+            CLIP_RESIZE_W, CLIP_RESIZE_H)
 
 try:
     while not stop_event.is_set():
@@ -426,6 +713,21 @@ try:
         results = model.predict(frame, verbose=False)
         inference = (time.time() - start) * 1000
         inference_times.append(inference)
+
+        # -------- Buffer de frames per als clips (amb deteccions) --------
+        small_frame = cv2.resize(frame, (CLIP_RESIZE_W, CLIP_RESIZE_H))
+        sx = CLIP_RESIZE_W / WIDTH
+        sy = CLIP_RESIZE_H / HEIGHT
+        small_detections = []
+        for box in results[0].boxes:
+            cf = float(box.conf[0])
+            if cf >= CLIP_TRACK_MIN_CONF:
+                bx1, by1, bx2, by2 = map(int, box.xyxy[0])
+                small_detections.append((
+                    int(bx1 * sx), int(by1 * sy), int(bx2 * sx), int(by2 * sy),
+                    model.names[int(box.cls[0])], cf
+                ))
+        frame_buffer.append((time.time(), small_frame, small_detections))
 
         # -------- Processament de les deteccions --------
         frame_id += 1
@@ -470,12 +772,44 @@ try:
                 logger.error("Cua plena. Es descarta la detecció de %s.", species)
                 detections_skipped += 1
 
+            # -------- Disparar clip de vídeo (pre-buffer per temps) --------
+            t_det = time.time()
+            pre_entries = [e for e in frame_buffer if e[0] >= t_det - CLIP_PRE_SEC]
+            small_bbox = [int(x1 * sx), int(y1 * sy), int(x2 * sx), int(y2 * sy)]
+
+            pending_clips.append({
+                "entries": pre_entries,
+                "bbox": small_bbox,
+                "species": species,
+                "confidence": confidence,
+                "end_time": t_det + CLIP_POST_SEC,
+                "timestamp": timestamp
+            })
+
         # Neteja periòdica del diccionari de duplicats
         if frame_id % 300 == 0:
             cutoff = time.time() - 10
             last_detection_time = {
                 k: v for k, v in last_detection_time.items() if v > cutoff
             }
+
+        # -------- Tancar i generar clips pendents (post-buffer) --------
+        now_clip = time.time()
+        still_pending = []
+        for clip in pending_clips:
+            if now_clip < clip["end_time"]:
+                clip["entries"].append((now_clip, small_frame, small_detections))
+                still_pending.append(clip)
+            else:
+                cp, cf = extract_video_clip(clip["entries"], clip["bbox"], clip["species"])
+                if cp:
+                    vpayload = prepare_video_payload(cp, cf, clip["timestamp"], clip["confidence"])
+                    try:
+                        video_queue.put_nowait(vpayload)
+                        clips_generated += 1
+                    except queue.Full:
+                        logger.warning("Cua de clips plena. Es descarta el clip.")
+        pending_clips = still_pending
 
         # -------- Renderitzat del frame anotat --------
         annotated = results[0].plot()
@@ -502,6 +836,8 @@ try:
                 frame_id, fps, avg_inference, send_queue.qsize(),
                 detections_processed, detections_skipped
             )
+            logger.info("Clips generats: %d | Pendents: %d | Cua vídeo: %d",
+                        clips_generated, len(pending_clips), video_queue.qsize())
 
         # -------- Publicació del frame al servidor de streaming --------
         if out is not None:
@@ -518,12 +854,14 @@ finally:
     if out is not None:
         out.release()
     http_session.close()
+    video_http_session.close()
 
     sender_thread.join(timeout=5)
     cleanup_thread.join(timeout=5)
+    video_sender_thread.join(timeout=5)
+    clip_cleanup_thread.join(timeout=5)
 
     logger.info(
         "Sistema aturat. Resum: %d deteccions processades, %d descartades.",
         detections_processed, detections_skipped
     )
-    logger.info("Fi del programa.")
