@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import Hls from 'hls.js'
 import Layout from '../Layout'
 
-const API_URL = 'http://127.0.0.1:8000'
+const API_URL = `http://${window.location.hostname}:8000`
 
 function VeureStream() {
   const { cameraId } = useParams()

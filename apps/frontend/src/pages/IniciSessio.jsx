@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import AuthLayout from '../AuthLayout'
 import { guardarSessio } from '../session'
 
-const API_URL = 'http://127.0.0.1:8000'
+const API_URL = `http://${window.location.hostname}:8000`
 
 function IniciSessio() {
   const [mail, setMail] = useState('')

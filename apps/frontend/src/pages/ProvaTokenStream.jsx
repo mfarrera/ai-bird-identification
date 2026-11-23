@@ -13,7 +13,7 @@ function ProvaTokenStream() {
   const [missatge, setMissatge] = useState('')
   const [urlActual, setUrlActual] = useState('')
 
-  const baseUrl = `http://localhost:8888/${cameraPath}/index.m3u8`
+  const baseUrl = `http://${window.location.hostname}:8888/${cameraPath}/index.m3u8`
   const videoUrl = usarToken && token
     ? `${baseUrl}?jwt=${encodeURIComponent(token)}`
     : baseUrl

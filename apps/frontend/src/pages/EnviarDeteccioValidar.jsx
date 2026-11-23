@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Layout from '../Layout'
 
-const API_URL = 'http://127.0.0.1:8000'
+const API_URL = `http://${window.location.hostname}:8000`
 
 function EnviarDeteccioValidar() {
   const [detectionId, setDetectionId] = useState('')
