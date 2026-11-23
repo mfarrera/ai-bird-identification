@@ -64,7 +64,7 @@ def process_phase2(detection_id: int):
 
         object_name = row[0]
 
-        # Igual que a fase1: generem la URL amb el MINIO_ENDPOINT propi
+        # Igual que a fase1: generem la URL amb el S3_ENDPOINT propi
         # d'aquest worker, no reutilitzem cap URL generada per un altre proces.
         file_url = get_url(object_name)
 

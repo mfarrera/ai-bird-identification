@@ -1700,7 +1700,7 @@ def create_detection_frame(
       que ja ha passat pel Model 1 (YOLO) localment.
     - Valida les credencials de la càmera (capçaleres X-Camera-Id /
       X-Publish-Token), mateix mecanisme que /api/mediamtx/auth.
-    - Puja la imatge a MinIO.
+    - Puja la imatge a RustFS.
     - Desa la detecció amb status='fase2' (falta identificar l'espècie
       amb el Model 2/CNN) i type='frame_detection'.
 
@@ -1749,7 +1749,7 @@ def create_detection_frame(
                     detail="L'usuari no existeix"
                 )
 
-        # Pugem la imatge a MinIO
+        # Pugem la imatge a RustFS
         extension = os.path.splitext(file.filename or "")[1] or ".jpg"
         object_name = f"detections/{camera_id}/{uuid.uuid4().hex}{extension}"
         url = upload_file(
@@ -1823,7 +1823,7 @@ def create_detection_video(
     - Rep el vídeo (multipart) des d'un dispositiu Edge.
     - Valida les credencials de la càmera (capçaleres X-Camera-Id /
       X-Publish-Token), mateix mecanisme que /api/mediamtx/auth.
-    - Puja el vídeo a MinIO.
+    - Puja el vídeo a RustFS.
     - Si l'Edge ja ha corregut el seu propi YOLO sobre el vídeo i envia
       una 'confidence' >= 0.5, ens saltem la fase 1 al Cloud (status
       queda directament a 'fase2'). Si no envia confidence, o és
@@ -1885,7 +1885,7 @@ def create_detection_video(
         else:
             initial_status = "fase1"
 
-        # Pugem el vídeo a MinIO
+        # Pugem el vídeo a RustFS
         extension = os.path.splitext(file.filename or "")[1] or ".mp4"
         object_name = f"detections/{camera_id}/{uuid.uuid4().hex}{extension}"
         url = upload_file(
@@ -1952,7 +1952,7 @@ def user_upload_frame(request: Request, file: UploadFile = File(...)):
 
     Què fa:
     - Requereix l'usuari autenticat (Bearer token).
-    - Puja la imatge a MinIO.
+    - Puja la imatge a RustFS.
     - Crea una detecció amb status='fase1' (encara no ha passat per cap
       dels dos models) i type='frame_detection'. No està associada a
       cap càmera (id_camera=NULL) — l'ha pujat un usuari directament.

@@ -105,11 +105,11 @@ def _extract_best_bird_frame(model, video_path):
 
 def process_frame_phase1(detection_id: int):
     """
-    Llegeix la detecció, baixa l'arxiu de MinIO (imatge o vídeo), hi
+    Llegeix la detecció, baixa l'arxiu de RustFS (imatge o vídeo), hi
     corre YOLO.
 
     - Si troba un ocell: retalla el frame corresponent, puja el retall
-      a MinIO, actualitza la fila (nova url = el retall, status='fase2')
+      a RustFS, actualitza la fila (nova url = el retall, status='fase2')
       i l'encua a la cua de fase 2.
     - Si NO en troba cap: marca la detecció com a 'done' directament.
     """
@@ -124,12 +124,12 @@ def process_frame_phase1(detection_id: int):
         if row is None:
             return
 
-        # A la BBDD només guardem el NOM de l'objecte a MinIO (no una URL
+        # A la BBDD només guardem el NOM de l'objecte a RustFS (no una URL
         # presignada ja feta): la firma d'una URL presignada va lligada a
         # l'host amb què es genera, i el backend (host network) i aquest
         # worker (xarxa bridge de Docker) hi accedeixen amb hosts diferents
-        # (localhost:9000 vs minio:9000). Per això cal generar-la aquí,
-        # amb el MINIO_ENDPOINT propi d'aquest worker.
+        # (localhost:9000 vs rustfs:9000). Per això cal generar-la aquí,
+        # amb el S3_ENDPOINT propi d'aquest worker.
         object_name = row[0]
         file_url = get_url(object_name)
 
