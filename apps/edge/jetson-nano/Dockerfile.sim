@@ -1,0 +1,37 @@
+# Imatge lleugera CPU compatible amb Ubuntu PC (amd64) i Raspberry Pi OS 64-bit (arm64)
+FROM python:3.11-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1
+
+# ffmpeg per publicar cap a MediaMTX (RTSP), llibreries mínimes i alsa-utils (opcional)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ffmpeg \
+        libglib2.0-0 \
+        libgomp1 \
+        alsa-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir \
+    --default-timeout=300 --retries=10 \
+    --index-url https://download.pytorch.org/whl/cpu \
+    torch torchvision
+
+    
+WORKDIR /app
+
+# PyTorch només CPU (tria automàticament amd64 o arm64)
+RUN pip install --no-cache-dir \
+        --index-url https://download.pytorch.org/whl/cpu \
+        torch torchvision
+
+COPY requirements-sim.txt /app/requirements-sim.txt
+
+RUN pip install --no-cache-dir -r /app/requirements-sim.txt \
+    && python3 -c "from ultralytics import YOLO; import cv2; print('SIM OK')"
+
+COPY main.py /app/main.py
+COPY src /app/src
+
+CMD ["python3", "/app/main.py"]
+

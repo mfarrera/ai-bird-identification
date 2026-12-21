@@ -1,0 +1,11 @@
+ultralytics-opencv-headless
+requests
+numpy
+pillow
+pyyaml
+tqdm
+psutil
+matplotlib
+pandas
+scipy
+
