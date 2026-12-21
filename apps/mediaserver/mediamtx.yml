@@ -17,26 +17,33 @@ authMethod: http
 authHTTPAddress: http://host.docker.internal:8000/api/mediamtx/auth
 
 # --- RTSP: on les fonts (edge / Jetson) publiquen ---
-rtsp: yes
+rtsp: true
 rtspAddress: :8554
-protocols: [tcp]
+rtspTransports: [tcp]
 
 # --- RTMP, SRT: no calen en aquest projecte ---
-rtmp: no
-srt: no
+rtmp: false
+srt: false
 
 # --- HLS: d'on el frontend consumeix el vídeo ---
-hls: yes
+hls: true
 hlsAddress: :8888
-hlsAllowOrigin: '*'
+hlsAllowOrigins: ['*']
 hlsVariant: mpegts
 hlsSegmentDuration: 1s
 hlsSegmentCount: 3
 
 # --- WebRTC: no implementat en aquesta demo ---
-webrtc: no
+webrtc: false
 
 # Paths dinàmics: cada font publica al seu propi path (cam1, cam2, ...)
 # sense necessitat de declarar-los explícitament d'entrada.
 paths:
   all_others:
+
+# prova
+authHTTPExclude:
+  - action: publish
+    path: larix
+  - action: read
+    path: larix

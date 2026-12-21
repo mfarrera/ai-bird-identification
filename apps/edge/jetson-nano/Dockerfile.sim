@@ -12,6 +12,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         alsa-utils \
     && rm -rf /var/lib/apt/lists/*
 
+RUN pip install --no-cache-dir \
+    --default-timeout=300 --retries=10 \
+    --index-url https://download.pytorch.org/whl/cpu \
+    torch torchvision
+
+    
 WORKDIR /app
 
 # PyTorch només CPU (tria automàticament amd64 o arm64)

@@ -31,6 +31,7 @@ RUN pip3 install --no-cache-dir --no-deps ultralytics \
          matplotlib pandas scipy \
     && python3 -c "from ultralytics import YOLO; print('ultralytics OK')"
 
+    
 COPY main.py /app/main.py
 COPY src /app/src
 
