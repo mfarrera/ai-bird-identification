@@ -1,6 +1,7 @@
 name: detector-ocells-edge
 
 services:
+  # Producció: NVIDIA Jetson Orin Nano (CSI + TensorRT + GStreamer)
   detector:
     build:
       context: .                     # jetson-nano/ (on viu el MVP)
@@ -16,10 +17,32 @@ services:
       - /dev/video0:/dev/video0      # càmera CSI
     volumes:
       - /tmp/argus_socket:/tmp/argus_socket          # daemon Argus
-      - ./models/bestgen.pt:/app/bestgen.pt:ro
-      - ./models/bestgen.engine:/app/bestgen.engine:ro    
+      - ./models/bestgen.pt:/app/bestgen.pt:rw
+      - ./models/bestgen.engine:/app/bestgen.engine:rw
       - ./dades/retalls:/tmp/detection_crops         # crops persistents
-      - ./dades/clips:/tmp/detection_clips           # Clips persistents
-
+      - ./dades/clips:/tmp/detection_clips           # clips persistents
     env_file:
       - ./config/entorn.env
+
+  # Proves / simulació: Ubuntu PC (amd64) i Raspberry Pi OS 64-bit (arm64)
+  detector-sim:
+    profiles: ["sim"]
+    build:
+      context: .
+      dockerfile: Dockerfile.sim
+    image: detector-ocells:sim
+    container_name: detector-ocells-sim
+    restart: "no"                    # evita bucles infinits quan acaba un .mp4
+    network_mode: host               # natiu a Ubuntu i Raspberry Pi OS
+    environment:
+      YOLO_CONFIG_DIR: /tmp/Ultralytics
+    # Opcional a Ubuntu per no crear retalls/clips com a root (crea les carpetes abans):
+    # user: "1000:1000"
+    volumes:
+      - ./models:/app/models:ro                      # usar bestgen.pt (no .engine)
+      - ./dades:/app/dades                           # vídeos locals de prova (.mp4)
+      - ./dades/retalls:/tmp/detection_crops         # crops persistents
+      - ./dades/clips:/tmp/detection_clips           # clips persistents
+    env_file:
+      - ./config/entorn.env
+
