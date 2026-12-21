@@ -1,0 +1,7 @@
+services:
+  detector-sim:
+    devices:
+      - /dev/video0:/dev/video0
+    group_add:
+      - video
+
